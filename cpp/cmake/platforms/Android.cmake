@@ -25,10 +25,12 @@ if(DEFINED V8_DIR)
         set_target_properties(${importLibrary} PROPERTIES IMPORTED_LOCATION ${V8_RELEASE_DIR}/obj/lib${importLibrary}.a)
     endforeach(importLibrary)
     target_link_libraries(Javet PUBLIC
+        -Wl,--gc-sections -Wl,--icf=all -Wl,-O2
         -Wl,--whole-archive ${importLibraries} -Wl,--no-whole-archive
         -Wl,-z,max-page-size=16384
         -llog -static-libgcc -static-libstdc++ "${libgcc}")
     target_link_libraries(JavetStatic PUBLIC
+        -Wl,--gc-sections -Wl,--icf=all -Wl,-O2
         -Wl,--whole-archive ${importLibraries} -Wl,--no-whole-archive
         -Wl,-z,max-page-size=16384
         -llog -static-libgcc -static-libstdc++ "${libgcc}")
@@ -45,13 +47,18 @@ if(DEFINED NODE_DIR)
     endforeach(importLibrary)
     list(REMOVE_ITEM importLibraries v8_init)
     target_link_libraries(Javet PUBLIC
+        -Wl,--gc-sections -Wl,-O2
         -Wl,--whole-archive ${importLibraries} -Wl,--no-whole-archive
         -Wl,-z,max-page-size=16384
         v8_init -llog -static-libgcc -static-libstdc++ "${libgcc}")
     target_link_libraries(JavetStatic PUBLIC
+        -Wl,--gc-sections -Wl,-O2
         -Wl,--whole-archive ${importLibraries} -Wl,--no-whole-archive
         -Wl,-z,max-page-size=16384
         v8_init -llog -static-libgcc -static-libstdc++ "${libgcc}")
 endif()
+
+# https://www.gnu.org/software/gnulib/manual/html_node/LD-Version-Scripts.html
+target_link_libraries(Javet PUBLIC -Wl,--version-script=${CMAKE_SOURCE_DIR}/jni/version_script.map)
 
 set_target_properties(JavetStatic PROPERTIES OUTPUT_NAME "${JAVET_LIB_PREFIX}-${JAVET_LIB_TYPE}-${JAVET_LIB_SYSTEM}${JAVET_LIB_ARCH}${JAVET_LIB_I18N}.v.${JAVET_VERSION}")

@@ -539,6 +539,64 @@ async function buildAndroid(config: BuildConfig): Promise<boolean> {
       return false;
     }
 
+    // Run strip on the generated Android libraries (jniLibs dir).
+    // Prefer the NDK's llvm-strip: the host strip may not recognize
+    // Android ELFs ("Unable to recognise the architecture").
+    let stripBinary = "strip";
+    if (config.androidNdk) {
+      const ndkStrip = path.join(
+        config.androidNdk,
+        "toolchains",
+        "llvm",
+        "prebuilt",
+        "linux-x86_64",
+        "bin",
+        "llvm-strip",
+      );
+      try {
+        const stat = Deno.statSync(ndkStrip);
+        if (stat.isFile) {
+          stripBinary = ndkStrip;
+        }
+      } catch (_error) {
+        // Fall back to the host strip.
+      }
+    }
+    const androidAbi = {
+      [Arch.ARM]: "armeabi-v7a",
+      [Arch.ARM64]: "arm64-v8a",
+      [Arch.X86]: "x86",
+      [Arch.X86_64]: "x86_64",
+    }[config.arch];
+    const jniLibsDir = path.join(
+      PROJECT_ROOT,
+      "android",
+      "javet-android",
+      "src",
+      "main",
+      "jniLibs",
+      androidAbi,
+    );
+    try {
+      for await (const entry of Deno.readDir(jniLibsDir)) {
+        if (entry.isFile && entry.name.endsWith(".so")) {
+          const stripCmd = [
+            stripBinary,
+            "--strip-unneeded",
+            "-R", ".note",
+            "-R", ".comment",
+            path.join(jniLibsDir, entry.name),
+          ];
+          console.log(`Running: ${stripCmd.join(" ")}`);
+          if (!await runCommand(stripCmd)) {
+            console.warn(yellow("Warning: strip command failed, continuing anyway..."));
+          }
+        }
+      }
+    } catch (_error) {
+      console.warn(yellow(`Warning: jniLibs dir ${jniLibsDir} not found, strip skipped.`));
+    }
+
     // Copy .a files
     console.log(`Copying static libraries to ${BUILD_LIBS_DIR}`);
     for await (const entry of Deno.readDir(".")) {

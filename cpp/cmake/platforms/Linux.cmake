@@ -53,12 +53,14 @@ if(DEFINED V8_DIR)
     target_link_libraries(Javet PUBLIC
         -Wl,-Bstatic -latomic -Wl,-Bdynamic
         -Wl,--compress-sections=.text=none
+        -Wl,--gc-sections -Wl,--icf=all -Wl,-O2
         -Wl,--whole-archive ${importLibraries} -Wl,--no-whole-archive
         ${LIBCXX_STATIC} ${LIBCXXABI_STATIC}
         debug "-lrt" -static-libgcc -stdlib=libc++ optimized "-lrt" "${libgcc}")
     target_link_libraries(JavetStatic PUBLIC
         -Wl,-Bstatic -latomic -Wl,-Bdynamic
         -Wl,--compress-sections=.text=none
+        -Wl,--gc-sections -Wl,--icf=all -Wl,-O2
         -Wl,--whole-archive ${importLibraries} -Wl,--no-whole-archive
         ${LIBCXX_STATIC} ${LIBCXXABI_STATIC}
         debug "-lrt" -static-libgcc -stdlib=libc++ optimized "-lrt" "${libgcc}")
@@ -77,10 +79,12 @@ if(DEFINED NODE_DIR)
     list(REMOVE_ITEM importLibraries v8_init)
     target_link_libraries(Javet PUBLIC
         -Wl,--compress-sections=.text=none
+        -Wl,--gc-sections -Wl,-O2
         -Wl,--whole-archive ${importLibraries} -Wl,--no-whole-archive
         v8_init debug "-lrt" -static-libgcc -static-libstdc++ optimized "-lrt" "${libgcc}")
     target_link_libraries(JavetStatic PUBLIC
         -Wl,--compress-sections=.text=none
+        -Wl,--gc-sections -Wl,-O2
         -Wl,--whole-archive ${importLibraries} -Wl,--no-whole-archive
         v8_init debug "-lrt" -static-libgcc -static-libstdc++ optimized "-lrt" "${libgcc}")
 endif()

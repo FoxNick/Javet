@@ -1,0 +1,346 @@
+name: Android ARM64 Node Builds
+
+concurrency:
+  group: android_arm64_node_builds_${{ github.ref }}
+  cancel-in-progress: true
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+env:
+  JAVET_NODE_VERSION: 24.14.0
+  JAVET_VERSION: 5.0.5
+  ROOT: /home/runner/work/Javet
+
+jobs:
+  build_non_i18n:
+    name: Build Node non-i18n (JNI .so)
+    runs-on: ubuntu-latest
+
+    steps:
+
+    - name: Checkout the code
+      uses: actions/checkout@v4
+
+    - name: Setup Ubuntu
+      run: |
+        sudo apt-get install -y gcc-multilib g++-multilib
+
+    - name: Setup Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+
+    - name: Setup Android NDK
+      id: setup-ndk
+      uses: nttld/setup-ndk@v1
+      with:
+        ndk-version: r27d
+        local-cache: false
+
+    - name: Setup Path
+      run: |
+        echo "${{ env.ROOT }}/google/depot_tools" >> $GITHUB_PATH
+
+    - name: Build Node.js
+      run: |
+        cd ${{ env.ROOT }}
+        git clone https://github.com/nodejs/node.git
+        cd node
+        git checkout v${{ env.JAVET_NODE_VERSION }}
+        git apply ../Javet/scripts/patches/android/node/android_configure.py.patch
+        git apply ../Javet/scripts/patches/android/node/common.gypi.patch
+        git apply ../Javet/scripts/patches/android/node/configure.py.patch
+        git apply ../Javet/scripts/patches/android/node/constants-arm.h.patch
+        git apply ../Javet/scripts/patches/android/node/push_registers_asm.cc.patch
+        git apply ../Javet/scripts/patches/android/node/trap-handler.h.patch
+        git apply ../Javet/scripts/patches/android/node/test_crypto_clienthello.cc.patch
+        ./android-configure ${{ steps.setup-ndk.outputs.ndk-path }} 24 arm64
+        make -j4
+        mv out out.arm64.non-i18n
+
+    - name: Setup JDK 11
+      uses: actions/setup-java@v4
+      with:
+        distribution: corretto
+        java-version: 11
+
+    - name: Setup Cmake
+      uses: jwlawson/actions-setup-cmake@v2.0
+      with:
+        cmake-version: '3.23.x'
+
+    - name: Setup Deno
+      uses: denoland/setup-deno@v2
+      with:
+        deno-version: v2.x
+
+    - name: Build Javet JNI
+      run: |
+        cd ${{ env.ROOT }}/Javet/cpp
+        deno run build --os android --arch arm64 --node-dir ${{ env.ROOT }}/node --android-ndk ${{ steps.setup-ndk.outputs.ndk-path }}
+
+    - name: Report the Artifact Size
+      run: |
+        {
+          echo "variant=non-i18n"
+          for so in android/javet-android/src/main/jniLibs/arm64-v8a/*.so; do
+            echo "so $(basename "$so") $(stat -c %s "$so")"
+          done
+        } > size-non-i18n.txt
+        cat size-non-i18n.txt
+
+    - name: Upload the Size Report
+      uses: actions/upload-artifact@v4
+      with:
+        name: size-non-i18n
+        path: size-non-i18n.txt
+
+    - name: Upload the Artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: javet-android-node-arm64-${{ env.JAVET_VERSION }}-non-i18n
+        path: android/javet-android/src/main/jniLibs/arm64-v8a/*.so
+
+  build_i18n_mini:
+    name: Build Node i18n mini-ICU (JNI .so, external data)
+    runs-on: ubuntu-latest
+
+    steps:
+
+    - name: Checkout the code
+      uses: actions/checkout@v4
+
+    - name: Setup Ubuntu
+      run: |
+        sudo apt-get install -y gcc-multilib g++-multilib
+
+    - name: Setup Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+
+    - name: Setup Android NDK
+      id: setup-ndk
+      uses: nttld/setup-ndk@v1
+      with:
+        ndk-version: r27d
+        local-cache: false
+
+    - name: Setup Path
+      run: |
+        echo "${{ env.ROOT }}/google/depot_tools" >> $GITHUB_PATH
+
+    - name: Build Node.js
+      run: |
+        cd ${{ env.ROOT }}
+        git clone https://github.com/nodejs/node.git
+        cd node
+        git checkout v${{ env.JAVET_NODE_VERSION }}
+        git apply ../Javet/scripts/patches/android/node/android_configure.py.patch
+        git apply ../Javet/scripts/patches/android/node/common.gypi.patch
+        git apply ../Javet/scripts/patches/android/node/configure.py.patch
+        git apply ../Javet/scripts/patches/android/node/constants-arm.h.patch
+        git apply ../Javet/scripts/patches/android/node/push_registers_asm.cc.patch
+        git apply ../Javet/scripts/patches/android/node/trap-handler.h.patch
+        git apply ../Javet/scripts/patches/android/node/test_crypto_clienthello.cc.patch
+        # Mini ICU: small-icu + trimmed locale set (en + zh) - node runs icupkg
+        # on the host to trim the CLDR data to the listed locales only.
+        # Adjust the locale list as needed (e.g. "en,zh,ja,ko").
+        sed -i 's/--with-intl=none/--with-intl=small-icu --with-icu-locales=en,zh/g' android_configure.py
+        ./android-configure ${{ steps.setup-ndk.outputs.ndk-path }} 24 arm64
+        make -j4
+        mv out out.arm64.i18n
+        # Collect the generated mini ICU data. In small-icu cross builds the
+        # data blob is generated as icusmdt*.dat and the binary carries only
+        # the stub entry point, so the data MUST be loaded externally at
+        # runtime via Javet's ICU data dir (ICU expects icudt78l.dat).
+        mkdir icu-mini
+        DATA_FILE=$(find ${{ env.ROOT }}/node/out.arm64.i18n -name 'icusmdt*.dat' -o -name 'icudt*.dat' 2>/dev/null | head -1)
+        if [ -n "$DATA_FILE" ]; then
+          cp "$DATA_FILE" icu-mini/icudt78l.dat
+          cp "$DATA_FILE" icu-mini/$(basename "$DATA_FILE")
+          echo "icudt78l.dat $(stat -c %s icu-mini/icudt78l.dat)" > icu-mini/MANIFEST.txt
+          echo "$DATA_FILE -> icu-mini/icudt78l.dat" >> icu-mini/MANIFEST.txt
+          cat icu-mini/MANIFEST.txt
+        else
+          echo "::error::No mini ICU data file (icusmdt*.dat / icudt*.dat) found."
+          find ${{ env.ROOT }}/node/out.arm64.i18n -name '*.dat' | head
+          exit 1
+        fi
+
+    - name: Setup JDK 11
+      uses: actions/setup-java@v4
+      with:
+        distribution: corretto
+        java-version: 11
+
+    - name: Setup Cmake
+      uses: jwlawson/actions-setup-cmake@v2.0
+      with:
+        cmake-version: '3.23.x'
+
+    - name: Setup Deno
+      uses: denoland/setup-deno@v2
+      with:
+        deno-version: v2.x
+
+    - name: Build Javet JNI
+      run: |
+        cd ${{ env.ROOT }}/Javet/cpp
+        deno run build --os android --arch arm64 --node-dir ${{ env.ROOT }}/node --android-ndk ${{ steps.setup-ndk.outputs.ndk-path }} --i18n
+
+    - name: Report the Artifact Size
+      run: |
+        {
+          echo "variant=i18n-mini"
+          for so in android/javet-android/src/main/jniLibs/arm64-v8a/*.so; do
+            echo "so $(basename "$so") $(stat -c %s "$so")"
+          done
+          if [ -f icu-mini/icudt78l.dat ]; then
+            echo "dat icudt78l.dat $(stat -c %s icu-mini/icudt78l.dat)"
+          fi
+        } > size-i18n-mini.txt
+        cat size-i18n-mini.txt
+
+    - name: Upload the Size Report
+      uses: actions/upload-artifact@v4
+      with:
+        name: size-i18n-mini
+        path: size-i18n-mini.txt
+
+    - name: Upload the Artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: javet-android-node-arm64-${{ env.JAVET_VERSION }}-i18n-mini
+        path: android/javet-android/src/main/jniLibs/arm64-v8a/*.so
+
+    - name: Upload the Mini ICU Data
+      uses: actions/upload-artifact@v4
+      if: hashFiles('icu-mini/MANIFEST.txt') != ''
+      with:
+        name: icu-data-mini
+        path: icu-mini/
+
+  build_node_exec:
+    name: Build standalone node executable (full ICU)
+    runs-on: ubuntu-latest
+
+    steps:
+
+    - name: Checkout the code
+      uses: actions/checkout@v4
+
+    - name: Setup Ubuntu
+      run: |
+        sudo apt-get install -y gcc-multilib g++-multilib
+
+    - name: Setup Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+
+    - name: Setup Android NDK
+      id: setup-ndk
+      uses: nttld/setup-ndk@v1
+      with:
+        ndk-version: r27d
+        local-cache: false
+
+    - name: Setup Path
+      run: |
+        echo "${{ env.ROOT }}/google/depot_tools" >> $GITHUB_PATH
+
+    - name: Build Node.js
+      run: |
+        cd ${{ env.ROOT }}
+        git clone https://github.com/nodejs/node.git
+        cd node
+        git checkout v${{ env.JAVET_NODE_VERSION }}
+        git apply ../Javet/scripts/patches/android/node/android_configure.py.patch
+        git apply ../Javet/scripts/patches/android/node/common.gypi.patch
+        git apply ../Javet/scripts/patches/android/node/configure.py.patch
+        git apply ../Javet/scripts/patches/android/node/constants-arm.h.patch
+        git apply ../Javet/scripts/patches/android/node/push_registers_asm.cc.patch
+        git apply ../Javet/scripts/patches/android/node/trap-handler.h.patch
+        git apply ../Javet/scripts/patches/android/node/test_crypto_clienthello.cc.patch
+        sed -i 's/--with-intl=none/--with-intl=full-icu/g' android_configure.py
+        ./android-configure ${{ steps.setup-ndk.outputs.ndk-path }} 24 arm64
+        make -j4
+        mv out out.arm64.exec
+
+    - name: Strip the Executable
+      run: |
+        NDK_STRIP=${{ steps.setup-ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip
+        $NDK_STRIP --strip-unneeded ${{ env.ROOT }}/node/out.arm64.exec/Release/node
+        cp ${{ env.ROOT }}/node/out.arm64.exec/Release/node node-arm64-full-icu
+        file node-arm64-full-icu || true
+        ls -la node-arm64-full-icu
+
+    - name: Report the Artifact Size
+      run: |
+        LIBNODE_A=$(find ${{ env.ROOT }}/node/out.arm64.exec -name 'libnode.a' 2>/dev/null | head -1)
+        {
+          echo "variant=exec-full-icu"
+          echo "exec node-arm64-full-icu $(stat -c %s node-arm64-full-icu)"
+          if [ -n "$LIBNODE_A" ]; then
+            echo "libnode libnode.a $(stat -c %s "$LIBNODE_A")"
+          fi
+        } > size-exec-full-icu.txt
+        cat size-exec-full-icu.txt
+
+    - name: Upload the Size Report
+      uses: actions/upload-artifact@v4
+      with:
+        name: size-exec-full-icu
+        path: size-exec-full-icu.txt
+
+    - name: Upload the Artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: node-arm64-android-full-icu
+        path: node-arm64-full-icu
+
+  summary:
+    needs: [build_non_i18n, build_i18n_mini, build_node_exec]
+    name: Summarize the Sizes
+    runs-on: ubuntu-latest
+
+    steps:
+
+    - name: Download the Size Reports
+      run: mkdir -p reports
+    - name: Download non-i18n
+      uses: actions/download-artifact@v4
+      with:
+        name: size-non-i18n
+        path: reports/non-i18n
+    - name: Download i18n-mini
+      uses: actions/download-artifact@v4
+      with:
+        name: size-i18n-mini
+        path: reports/i18n-mini
+    - name: Download exec-full-icu
+      uses: actions/download-artifact@v4
+      with:
+        name: size-exec-full-icu
+        path: reports/exec-full-icu
+
+    - name: Print the Summary
+      run: |
+        python3 <<'PYEOF'
+        import pathlib
+
+        rows = []
+        for variant in ('non-i18n', 'i18n-mini', 'exec-full-icu'):
+            for line in pathlib.Path(f'reports/{variant}/size-{variant}.txt').read_text().splitlines():
+                tokens = line.split()
+                if len(tokens) < 3 or tokens[0] not in ('so', 'exec', 'dat', 'libnode'):
+                    continue
+                rows.append((variant, tokens[0], tokens[1], int(tokens[2])))
+        print(f"{'Variant':14} {'Kind':8} {'File':44} {'Size':>14} {'MB':>8}")
+        for variant, kind, name, size in rows:
+            print(f"{variant:14} {kind:8} {name:44} {size:>14,} {size / 1024 / 1024:>7.2f}")
+        PYEOF

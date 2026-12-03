@@ -20,9 +20,11 @@ jobs:
         include:
           - name: i18n
             i18n_flag: --i18n
+            i18n_value: "true"
             v8_flag: v8_enable_i18n_support=true
           - name: non-i18n
             i18n_flag:
+            i18n_value: "false"
             v8_flag: v8_enable_i18n_support=false
 
     name: Build Javet V8 ${{ matrix.name }}
@@ -36,7 +38,7 @@ jobs:
     - name: Setup Ubuntu
       run: |
         sudo apt-get update -y
-        sudo apt-get install -y execstack binutils build-essential libc++-dev libc++abi-dev
+        sudo apt-get install -y binutils build-essential libc++-dev libc++abi-dev
 
     - name: Setup Python
       uses: actions/setup-python@v5
@@ -79,7 +81,26 @@ jobs:
         mkdir -p out.gn.linux.${{ matrix.name }}/x64.release
         cp ../../Javet/scripts/v8/gn/linux-x86_64-${{ matrix.name }}-args.gn out.gn.linux.${{ matrix.name }}/x64.release/args.gn
         gn gen out.gn.linux.${{ matrix.name }}/x64.release
+        OUT_DIR=out.gn.linux.${{ matrix.name }}/x64.release
+        verify_v8_arg() {
+          local arg_name=$1
+          local arg_expected=$2
+          local arg_actual=$(gn args $OUT_DIR --list=$arg_name --short | head -1 | awk '{print $NF}')
+          if [ "$arg_actual" != "$arg_expected" ]; then
+            echo "::error::V8 gn arg $arg_name expected $arg_expected but got '$arg_actual'"
+            exit 1
+          fi
+          echo "VERIFIED V8 gn arg $arg_name = $arg_actual"
+        }
+        verify_v8_arg is_official_build true
+        verify_v8_arg is_debug false
+        verify_v8_arg v8_enable_i18n_support ${{ matrix.i18n_value }}
+        verify_v8_arg v8_enable_webassembly true
+        verify_v8_arg v8_enable_temporal_support true
         ninja -C out.gn.linux.${{ matrix.name }}/x64.release v8_monolith
+        MONOLITH_SIZE=$(stat -c %s $OUT_DIR/obj/libv8_monolith.a)
+        echo "V8 monolith size: ${MONOLITH_SIZE} bytes"
+        echo "MONOLITH_SIZE=${MONOLITH_SIZE}" >> "$GITHUB_ENV"
 
     - name: Build Temporal CAPI
       run: |
@@ -116,6 +137,23 @@ jobs:
         cd ${{ env.ROOT }}/Javet/cpp
         deno run build --os linux --arch x86_64 --v8-dir ${{ env.ROOT }}/google/v8 ${{ matrix.i18n_flag }}
 
+    - name: Report the Artifact Size
+      run: |
+        {
+          echo "variant=${{ matrix.name }}"
+          echo "monolith_bytes=${MONOLITH_SIZE}"
+          for so in src/main/resources/*.so; do
+            echo "so $(basename "$so") $(stat -c %s "$so")"
+          done
+        } > v8-size-report-${{ matrix.name }}.txt
+        cat v8-size-report-${{ matrix.name }}.txt
+
+    - name: Upload the Size Report
+      uses: actions/upload-artifact@v4
+      with:
+        name: v8-size-report-${{ matrix.name }}
+        path: v8-size-report-${{ matrix.name }}.txt
+
     - name: Upload the Artifact
       uses: actions/upload-artifact@v4
       with:
@@ -128,6 +166,214 @@ jobs:
       with:
         name: icu-v8
         path: icu-v8/*.dat
+
+  build_v8_baseline:
+    name: Build V8 Baseline (Previous Commit)
+    runs-on: ubuntu-latest
+
+    steps:
+
+    - name: Checkout the code
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 2
+
+    - name: Checkout the baseline commit
+      run: |
+        BASELINE_REF="${{ github.event.before }}"
+        if [ -z "$BASELINE_REF" ] || ! git cat-file -e "$BASELINE_REF" 2>/dev/null; then
+          BASELINE_REF=HEAD^
+        fi
+        git checkout $BASELINE_REF
+
+    - name: Setup Ubuntu
+      run: |
+        sudo apt-get update -y
+        sudo apt-get install -y binutils build-essential libc++-dev libc++abi-dev
+
+    - name: Setup Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11' 
+
+    - name: Setup Deno
+      uses: denoland/setup-deno@v2
+      with:
+        deno-version: v2.x
+
+    - name: Setup Rust
+      uses: actions-rust-lang/setup-rust-toolchain@v1
+      with:
+        toolchain: stable
+
+    - name: Setup Path
+      run: |
+        echo "${{ env.ROOT }}/google/depot_tools" >> $GITHUB_PATH
+
+    - name: Build V8 (Baseline)
+      run: |
+        cd ${{ env.ROOT }}
+        mkdir google
+        cd google
+        git clone --depth=10 --branch=main https://chromium.googlesource.com/chromium/tools/depot_tools.git
+        cd depot_tools
+        git checkout remotes/origin/main
+        cd ..
+        fetch v8
+        cd v8
+        git checkout ${{ env.JAVET_V8_VERSION }}
+        ./build/install-build-deps.sh
+        cd ..
+        gclient sync -D
+        cd v8
+        sed -i '/#include "src\/libplatform\//a #include <cstdlib>' src/libplatform/default-thread-isolated-allocator.cc
+        sed -i '/bool KernelHasPkruFix()/a const char* env = std::getenv("JAVET_DISABLE_PKU"); if (env && std::strlen(env) > 0) { return false; }' src/libplatform/default-thread-isolated-allocator.cc
+        mkdir -p out.gn.linux.baseline/x64.release
+        cp ../../Javet/scripts/v8/gn/linux-x86_64-non-i18n-args.gn out.gn.linux.baseline/x64.release/args.gn
+        gn gen out.gn.linux.baseline/x64.release
+        OUT_DIR=out.gn.linux.baseline/x64.release
+        verify_v8_arg() {
+          local arg_name=$1
+          local arg_expected=$2
+          local arg_actual=$(gn args $OUT_DIR --list=$arg_name --short | head -1 | awk '{print $NF}')
+          if [ "$arg_actual" != "$arg_expected" ]; then
+            echo "::error::Baseline gn arg $arg_name expected $arg_expected but got '$arg_actual'"
+            exit 1
+          fi
+          echo "VERIFIED baseline gn arg $arg_name = $arg_actual"
+        }
+        verify_v8_arg is_official_build false
+        verify_v8_arg is_debug false
+        verify_v8_arg v8_enable_i18n_support false
+        ninja -C out.gn.linux.baseline/x64.release v8_monolith
+        BASELINE_MONOLITH_SIZE=$(stat -c %s $OUT_DIR/obj/libv8_monolith.a)
+        echo "V8 monolith baseline size: ${BASELINE_MONOLITH_SIZE} bytes"
+        echo "BASELINE_MONOLITH_SIZE=${BASELINE_MONOLITH_SIZE}" >> "$GITHUB_ENV"
+
+    - name: Build Temporal CAPI (Baseline)
+      run: |
+        cd ${{ env.ROOT }}
+        git clone https://github.com/boa-dev/temporal.git
+        cd temporal
+        git checkout v${{ env.TEMPORAL_VERSION }}
+        deno run --allow-all ../Javet/scripts/deno/patch_v8_temporal.ts -p ./
+        cargo build --release --package temporal_capi --features compiled_data,zoneinfo64
+        cp target/release/libtemporal_capi.a ../google/v8/out.gn.linux.baseline/x64.release/obj
+
+    - name: Setup JDK 8
+      uses: actions/setup-java@v4
+      with:
+        distribution: corretto
+        java-version: 8
+
+    - name: Setup Cmake
+      uses: jwlawson/actions-setup-cmake@v2.0
+      with:
+        cmake-version: '3.23.x'
+
+    - name: Build Javet JNI (Baseline)
+      env:
+        CC: ${{ env.ROOT }}/google/v8/third_party/llvm-build/Release+Asserts/bin/clang
+        CXX: ${{ env.ROOT }}/google/v8/third_party/llvm-build/Release+Asserts/bin/clang
+      run: |
+        cd ${{ env.ROOT }}/Javet/cpp
+        deno run build --os linux --arch x86_64 --v8-dir ${{ env.ROOT }}/google/v8
+
+    - name: Report the Baseline Size
+      run: |
+        {
+          echo "variant=baseline"
+          echo "monolith_bytes=${BASELINE_MONOLITH_SIZE}"
+          for so in src/main/resources/*.so; do
+            echo "so $(basename "$so") $(stat -c %s "$so")"
+          done
+        } > v8-size-report-baseline.txt
+        cat v8-size-report-baseline.txt
+
+    - name: Upload the Baseline Size Report
+      uses: actions/upload-artifact@v4
+      with:
+        name: v8-size-report-baseline
+        path: v8-size-report-baseline.txt
+
+  compare_v8_size:
+    needs: [build_javet_v8, build_v8_baseline]
+    name: Compare V8 Binary Size
+    runs-on: ubuntu-latest
+
+    steps:
+
+    - name: Download the Size Reports
+      run: |
+        mkdir -p reports
+    - name: Download the Non-i18n Size Report
+      uses: actions/download-artifact@v4
+      with:
+        name: v8-size-report-non-i18n
+        path: reports/non-i18n
+    - name: Download the i18n Size Report
+      uses: actions/download-artifact@v4
+      with:
+        name: v8-size-report-i18n
+        path: reports/i18n
+    - name: Download the Baseline Size Report
+      uses: actions/download-artifact@v4
+      with:
+        name: v8-size-report-baseline
+        path: reports/baseline
+
+    - name: Compare the Sizes
+      run: |
+        python3 <<'PYEOF'
+        import pathlib
+        import sys
+
+        def load(path):
+            data = {}
+            for line in pathlib.Path(path).read_text().splitlines():
+                if line.startswith('variant='):
+                    data['variant'] = line.split('=', 1)[1]
+                elif line.startswith('monolith_bytes='):
+                    data['monolith'] = int(line.split('=', 1)[1])
+                elif line.startswith('so '):
+                    tokens = line.split()
+                    data.setdefault('so', {})[tokens[1]] = int(tokens[2])
+            return data
+
+        def pick_v8_so(data):
+            candidates = [
+                name for name in data.get('so', {})
+                if 'v8' in name and 'node' not in name and 'i18n' not in name]
+            if not candidates:
+                print('::error::No V8 non-i18n .so found in the report.')
+                sys.exit(1)
+            return candidates[0]
+
+        base = load('reports/baseline/v8-size-report-baseline.txt')
+        new = load('reports/non-i18n/v8-size-report-non-i18n.txt')
+        i18n = load('reports/i18n/v8-size-report-i18n.txt')
+
+        bso_name = pick_v8_so(base)
+        nso_name = pick_v8_so(new)
+        rows = [
+            ('libv8_monolith.a', base['monolith'], new['monolith']),
+            (nso_name, base['so'][bso_name], new['so'][nso_name]),
+        ]
+        print(f"{'Binary':40} {'Baseline':>14} {'New':>14} {'Delta':>12} {'Percent':>9}")
+        failed = False
+        for name, old, updated in rows:
+            delta = updated - old
+            percent = (updated - old) / old * 100 if old else 0.0
+            print(f"{name:40} {old:>14,} {updated:>14,} {delta:>+12,} {percent:>+8.2f}%")
+            if updated >= old:
+                failed = True
+        i18n_sos = {name: f"{size:,}" for name, size in i18n.get('so', {}).items()}
+        print(f"i18n (new): monolith={i18n['monolith']:,} so={i18n_sos}")
+        if failed:
+            print('::error::New binaries are NOT smaller than the baseline.')
+            sys.exit(1)
+        print('PASS: new binaries are smaller than the baseline.')
+        PYEOF
 
   build_javet_node:
     strategy:
@@ -150,7 +396,7 @@ jobs:
 
     - name: Setup Ubuntu
       run: |
-        sudo apt-get install -y execstack binutils wget
+        sudo apt-get install -y binutils wget
 
     - name: Setup Python
       uses: actions/setup-python@v5

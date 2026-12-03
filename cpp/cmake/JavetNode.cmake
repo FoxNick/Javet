@@ -57,7 +57,11 @@ else()
 endif()
 # icu
 if(DEFINED ENABLE_I18N)
-    list(APPEND importLibraries icudata icui18n icuucx)
+    # icustubdata provides the standard icudt*_dat symbol (empty blob) which
+    # libicuucx's udata.o references; in small-icu cross builds the real data
+    # is generated under a different symbol (icusmdt*_dat) and must be loaded
+    # externally at runtime (Javet ICU data dir).
+    list(APPEND importLibraries icudata icustubdata icui18n icuucx)
 endif()
 add_definitions(-DENABLE_NODE)
 set(JAVET_LIB_TYPE "node")

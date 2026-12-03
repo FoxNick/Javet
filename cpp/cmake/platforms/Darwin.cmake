@@ -64,5 +64,7 @@ if(DEFINED NODE_DIR)
 endif()
 # https://caoccao.blogspot.com/2021/08/jni-symbol-conflicts-in-mac-os.html
 target_link_libraries(Javet PUBLIC -exported_symbols_list ${CMAKE_SOURCE_DIR}/jni/exported_symbols_list.txt)
+target_link_libraries(Javet PUBLIC -Wl,-dead_strip)
+target_link_libraries(JavetStatic PUBLIC -Wl,-dead_strip)
 
 set_target_properties(JavetStatic PROPERTIES OUTPUT_NAME "${JAVET_LIB_PREFIX}-${JAVET_LIB_TYPE}-${JAVET_LIB_SYSTEM}${JAVET_LIB_ARCH}${JAVET_LIB_I18N}.v.${JAVET_VERSION}")
